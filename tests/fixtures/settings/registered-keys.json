@@ -265,6 +265,7 @@
 	"nav.drawIn",
 	"nav.flightColor",
 	"nav.flightDash",
+	"nav.followBlizzard",
 	"nav.followTomTom",
 	"nav.gameMarker",
 	"nav.gatherNodes",

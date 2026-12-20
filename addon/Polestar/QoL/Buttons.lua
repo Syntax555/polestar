@@ -388,8 +388,10 @@ local function paintBorder(b, hover)
 	elseif isColor(own) then
 		T.Border(b, own[1], own[2], own[3], own[4] or 1, nil, size)
 	else
-		local r, g, bl, a = T.Color("border")
-		T.Border(b, r, g, bl, (a or 0.08) * 2.5, nil, size)
+		local r, g, bl, a = T.Color("windowBorder")
+		if not r then r, g, bl, a = T.Color("border") end
+		local alpha = (a or 0.08) < 0.2 and (a or 0.08) * 2.5 or a
+		T.Border(b, r, g, bl, alpha, nil, size)
 	end
 end
 
@@ -1689,7 +1691,7 @@ end
 -- target list asks for more).
 
 local function newGoal(verb, s, g)
-	TL.progress, TL.item = nil, nil
+	TL.progress, TL.item, TL.goalOptional, TL.goalAimed = nil, nil, false, false
 	goalCount = goalCount + 1
 	goalNames[goalCount] = wipe(goalNames[goalCount] or {})
 	goalIds[goalCount] = wipe(goalIds[goalCount] or {})
@@ -1718,6 +1720,8 @@ local function addName(n, id, special, chance, side)
 			step = goalStep[goalCount], goal = goalIndex[goalCount],
 			progStep = TL.progress and goalStep[goalCount] or nil,
 			progGoal = TL.progress and goalIndex[goalCount] or nil,
+			progOptional = TL.progress and TL.goalOptional or nil,
+			progAimed = TL.progress and TL.goalAimed or nil,
 			multi = 1, goals = { [gkey] = true },
 		}
 		return
@@ -1727,11 +1731,19 @@ local function addName(n, id, special, chance, side)
 		info.multi = (info.multi or 1) + 1
 	end
 	-- A later source of the same mob fills in what the first one lacked: a
-	-- kill target that also drops the step's item shows the item.
+	-- kill target that also drops the step's item shows the item. Required
+	-- and arrow-aimed goals also take progress priority over optional ones
+	-- naming the same mob earlier in the step (e.g. optional feathers before
+	-- required kills).
 	if not info.npc then info.npc = id end
-	if not info.progress and TL.progress then
+	if TL.progress and (
+		not info.progress
+		or (TL.goalAimed and not info.progAimed)
+		or (not info.progAimed and info.progOptional and not TL.goalOptional)
+	) then
 		info.progress = TL.progress
 		info.progStep, info.progGoal = goalStep[goalCount], goalIndex[goalCount]
+		info.progOptional, info.progAimed = TL.goalOptional, TL.goalAimed
 	end
 	if TL.item then
 		if not info.items then
@@ -1902,10 +1914,13 @@ TL.summonTriggers = {
 -- The mobs of one open kill, collect or use goal (view gv, raw rg) into the
 -- goal newGoal started last. qdb: Polestar.QuestDB when it is loaded.
 local function addGoalNames(gv, rg, qdb)
-	local N = ns.Names
+	local N, E = ns.Names, ns.Engine
+	local wp = E and E.GetWaypoint and E.GetWaypoint()
 	local src = rg.fromNpcs or gv.fromNpcs
 	local p = gv.progress
 	TL.progress = type(p) == "table" and (p.kind == "count" or p.kind == "shared") and p or nil
+	TL.goalOptional = (rg and rg.optional or gv.optional) and true or false
+	TL.goalAimed = type(wp) == "table" and wp.stepIndex == goalStep[goalCount] and wp.goalIndex == goalIndex[goalCount] and true or false
 	if gv.t == "kill" then
 		-- /targetexact needs the name as the client writes it. Elite
 		-- work (compiled `group`) marks the mob; the compiled `npcFaction`
@@ -1962,7 +1977,6 @@ local function addGoalNames(gv, rg, qdb)
 	-- A skinning step's gathering area (Engine.AreaBeasts): the beasts of the area the arrow leads to, which
 	-- stand alone; the goal's sources are the item's (#5297: Heavy Leather's named Dire Maul's elites while
 	-- the step sent the player to Dustwallow Marsh).
-	local E = ns.Engine
 	local beasts = E and E.AreaBeasts and goalStep[goalCount] and E.AreaBeasts(goalStep[goalCount], goalIndex[goalCount])
 	if beasts then
 		local before = #goalNames[goalCount]
@@ -3144,7 +3158,7 @@ end
 -- is a living unit, else nil: a corpse, a unit of another name or no target
 -- keeps the clear. (Fields, not locals: the file is at Lua's local limit.)
 function Buttons.CycleIndex(list)
-	if not (list and UnitExists and UnitExists("target")) or (UnitIsDead and UnitIsDead("target")) then return nil end
+	if not (list and UnitExists and ns.Compat.Readable(UnitExists("target"))) or (UnitIsDead and ns.Compat.Readable(UnitIsDead("target"))) then return nil end
 	local name = ns.Compat.Readable(UnitName and UnitName("target"))
 	if not name then return nil end
 	for i = 1, #list do
@@ -4380,6 +4394,8 @@ do
 			color(r.Note, "textDim")
 			paintTones(r)
 		else
+			r.Icon:SetTexture(media("logo"))
+			r.Icon:SetVertexColor(1, 1, 1, 1)
 			color(r.Label, "textDim")
 		end
 		paintBorder(r, r.psHover)
@@ -5063,18 +5079,18 @@ function Buttons.InteractStage(view, raw)
 		if questWin == "progress" then return "continue" end
 		return (GetNumQuestChoices and GetNumQuestChoices() or 0) <= 1 and "complete" or nil
 	end
-	if not (UnitExists and UnitExists("target")) or (UnitIsPlayer and UnitIsPlayer("target")) then return nil end
+	if not (UnitExists and ns.Compat.Readable(UnitExists("target"))) or (UnitIsPlayer and ns.Compat.Readable(UnitIsPlayer("target"))) then return nil end
 	-- A secret name (Forever's combat restrictions) reads as unknown: comparing
 	-- one throws (#1182); the NPC id still matches.
 	local name = ns.Compat.Readable(UnitName and UnitName("target"))
-	if UnitIsDead and UnitIsDead("target") then
+	if UnitIsDead and ns.Compat.Readable(UnitIsDead("target")) then
 		local list = Buttons.TargetNames(view, raw)
 		for i = 1, #list do
 			if list[i] == name then return "interact" end
 		end
 		return nil
 	end
-	if UnitCanAttack and UnitCanAttack("player", "target") then return nil end
+	if UnitCanAttack and ns.Compat.Readable(UnitCanAttack("player", "target")) then return nil end
 	local npc = ns.Compat.GetNpcID("target")
 	return openGoal(view, raw, function(gv, rg)
 		return NPC_VERBS[gv.t] and ((npc ~= nil and (gv.npc or rg.npc) == npc) or (name ~= nil and (gv.npcName or rg.npcName) == name))
@@ -5192,7 +5208,7 @@ function TL.tryFastRefresh()
 	if guideId ~= snap.guideId or stepIdx ~= snap.stepIdx or liveIdx ~= snap.liveIdx then return false end
 	if onTaxi() ~= snap.onTaxi then return false end
 	if farWatched ~= nil and npcsFar() ~= farWatched then return false end
-	if QoL.On("stepInteract") and UnitExists and UnitExists("target") and UnitIsDead and UnitIsDead("target") then return false end
+	if QoL.On("stepInteract") and UnitExists and ns.Compat.Readable(UnitExists("target")) and UnitIsDead and ns.Compat.Readable(UnitIsDead("target")) then return false end
 	local goals = view.goals
 	local gn = goals and #goals or 0
 	if gn ~= snap.goalN then return false end

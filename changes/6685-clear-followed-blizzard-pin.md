@@ -1,4 +1,7 @@
 ---
 section: players
 ---
-- Selecting a guide goal, changing steps, or returning to the guide while following the game's Ctrl-click waypoint now clears the followed map pin so guide navigation and waypoint mirroring resume cleanly (thanks Syntax555).
+- Your Ctrl-click waypoint stays selected when the guide advances, even
+  during a flight or while the guide is hidden. Picking a guide destination
+  or choosing “Back to the guide” clears the followed pin. Flying over a
+  destination no longer counts as landing there (thanks Syntax555).

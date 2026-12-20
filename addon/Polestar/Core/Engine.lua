@@ -1900,14 +1900,14 @@ function Own.latchCaughtUp(passed)
 	return stored
 end
 
--- The player stands in a hearth's or flight's place: the zone or subzone
--- text is its area's name (`area`, C_Map.GetAreaInfo: both in the client's
--- language), else, for a goal the compiler gave no area, its location.
+-- An enter, hearth or flight goal needs the player on the ground. A taxi
+-- passing over the place gives the same zone or subzone text as landing.
+-- Prefer the area's name in the client's language to the written location.
 local function inPlace(goal)
 	local C = Compat()
 	local place = C.GetAreaName and C.GetAreaName(goal.area) or goal.location
 	local zone, sub = C.GetZoneText()
-	return same(zone, place) or same(sub, place)
+	return (same(zone, place) or same(sub, place)) and not C.IsOnTaxi()
 end
 
 -- Whether the player stands in a goto's place, by the subzone text: true or
@@ -6739,14 +6739,9 @@ function Own.goalDoneLive(s, g, goal)
 		if areaName and (same(loc, areaName(want and want.area)) or same(loc, areaName(goal.area))) then return true end
 		return same(loc, goal.location)
 	elseif t == "enter" then
-		-- In the zone or area: its zone or subzone text (inPlace), on the
-		-- ground: a taxi passing over it is not there, landing in it is.
-		return inPlace(goal) and not C.IsOnTaxi()
+		return inPlace(goal)
 	elseif t == "hearth" or t == "fly" then
-		-- A hearth is done in its place however the player got there (a flight
-		-- that lands in the town counts), but only on the ground: a taxi passing
-		-- over the town on its way elsewhere is not there.
-		if (inPlace(goal) and (t == "fly" or not C.IsOnTaxi())) or (t == "fly" and Own.landingReached(goal)) then return true end
+		if inPlace(goal) or (t == "fly" and Own.landingReached(goal)) then return true end
 		-- Done once any later goal of the step is, like goto: a hearth followed
 		-- by a flight is behind the player once the flight lands. Later travel
 		-- goals count by their own place or check-off only (no recursion).
@@ -14423,9 +14418,19 @@ function Engine.WaitingQuests(id, toId)
 	return out
 end
 
+-- Like StepChangeFollows, expose the cause only during dispatch. Keep the
+-- public event arguments stable and restore the outer cause on nested calls.
+function Own.fireMove(event, value, automatic)
+	local was = Own.automaticMove
+	Own.automaticMove = automatic
+	ns.Fire(event, value)
+	Own.automaticMove = was
+end
+function Engine.AutomaticStepChange() return Own.automaticMove == true end
+
 -- Evaluate the loaded tab. Only the active tab announces step and waypoint
 -- changes; background tabs keep their state for GetTabs and automation.
-local function evaluateLoaded(active)
+local function evaluateLoaded(active, automatic)
 	if not guide then
 		current, computed, pin = nil, nil, nil
 		if active and waypoint ~= nil then
@@ -14588,7 +14593,7 @@ local function evaluateLoaded(active)
 		lastSig = signature()
 		Own.stepWillFire = prevWillFire
 		tabsDirty = true
-		if active then ns.Fire("STEP_CHANGED", current) end
+		if active then Own.fireMove("STEP_CHANGED", current, automatic) end
 	else
 		local sig = signature()
 		if sig ~= lastSig then
@@ -14656,8 +14661,8 @@ local function evaluateLoaded(active)
 				end
 				resetLoaded(nextId, true)
 				persist()
-				if active then ns.Fire("GUIDE_CHANGED", nextId) end
-				evaluateLoaded(active)
+				if active then Own.fireMove("GUIDE_CHANGED", nextId, automatic) end
+				evaluateLoaded(active, automatic)
 				return
 			end
 		end
@@ -15306,7 +15311,8 @@ end
 -- is what it saw open; sawIncomplete: a guide done in the same frame hands
 -- off in its tab), and `now` (a tab whose place a caller needs as it is now),
 -- said with the rest.
-local function evaluate(now, fromFlush)
+local function evaluate(now, reason)
+	local fromFlush = reason == "flush"
 	lastEval = GetTime()
 	generation = generation + 1
 	if not fromFlush or now ~= nil then Own.nonTickDirty = true end
@@ -15415,7 +15421,9 @@ local function evaluate(now, fromFlush)
 			end
 		end
 	end
-	evaluateLoaded(true)
+	-- A flush, a refresh on show and an in-place guide update all move the
+	-- guide without the player choosing a different destination.
+	evaluateLoaded(true, reason ~= nil)
 	Own.watchHearth()
 	Own.watchWait()
 	Own.progressQueue() -- a progress count that waited for this evaluation
@@ -15464,7 +15472,7 @@ local flushWatch
 local function flush()
 	scheduled = false
 	flushWatch:Hide()
-	evaluate(nil, true)
+	evaluate(nil, "flush")
 end
 
 local function armFlush(wait)
@@ -15510,7 +15518,7 @@ Engine.RequestUpdate = requestUpdate
 -- guide, STEP_CHANGED follows GUIDE_CHANGED at once: while GUIDE_CHANGED is
 -- handed out, Engine.StepChangeFollows() says so, and a reader that redraws
 -- the same way for both (the guide window) draws once, for STEP_CHANGED.
-local function announceActive()
+local function announceActive(automatic)
 	generation = generation + 1
 	Own.progVer = Own.progVer + 1
 	Own.keptVer = Own.keptVer + 1
@@ -15518,9 +15526,9 @@ local function announceActive()
 	if not player then refreshPlayer() end
 	local was = Own.stepFollows
 	Own.stepFollows = guide ~= nil
-	ns.Fire("GUIDE_CHANGED", guide and guide.id or nil)
+	Own.fireMove("GUIDE_CHANGED", guide and guide.id or nil, automatic)
 	Own.stepFollows = was
-	if guide then ns.Fire("STEP_CHANGED", current) end
+	if guide then Own.fireMove("STEP_CHANGED", current, automatic) end
 	waypoint = findWaypoint()
 	ns.Fire("WAYPOINT_CHANGED", waypoint)
 end
@@ -15597,11 +15605,11 @@ function Engine.ReloadTab(id)
 	if active then
 		local was = Own.stepFollows
 		Own.stepFollows = true
-		ns.Fire("GUIDE_CHANGED", id)
+		Own.fireMove("GUIDE_CHANGED", id, true)
 		Own.stepFollows = was
 	end
-	evaluate(tabs[index])
-	if active and tabs[activeIndex] == tabs[index] and current == nil and not completedFired[id] then ns.Fire("STEP_CHANGED", nil) end
+	evaluate(tabs[index], "reload")
+	if active and tabs[activeIndex] == tabs[index] and current == nil and not completedFired[id] then Own.fireMove("STEP_CHANGED", nil, true) end
 	return index
 end
 
@@ -24639,7 +24647,7 @@ function Own.onHidden()
 		contextGen = contextGen + 1
 		Own.contextHere()
 		if #tabs > 0 and ns.IsLoggedIn() then
-			evaluate()
+			evaluate(nil, "show")
 			return
 		end
 	elseif Own.contextOwed then
@@ -25410,9 +25418,9 @@ function Own.followReworked()
 	persist()
 	for _, m in ipairs(moved) do
 		ns.Print(L["%s changed in this update and holds other quests now. Its tab moved to %s, which has the quests in your log."]:format(m.title, m.to.title))
-		if m.active then ns.Fire("GUIDE_CHANGED", m.to.id) end
+		if m.active then Own.fireMove("GUIDE_CHANGED", m.to.id, true) end
 	end
-	evaluate()
+	evaluate(nil, "reload")
 end
 
 -- Guides of the tabs an update reworked (Own.followReworked: the guide a tab
@@ -25462,6 +25470,31 @@ function Own.noteMovedBehind(anchor)
 	return mine
 end
 
+-- A rebuilt plan has no current step yet. Let evaluation publish the new
+-- waypoint once and keep the player's pin through both notifications.
+function Own.planChanged()
+	loaded = nil
+	useActive()
+	tabsDirty = true
+	persist()
+	generation = generation + 1
+	Own.progVer = Own.progVer + 1
+	Own.keptVer = Own.keptVer + 1
+	Own.bagSnapGuide = nil
+	local activeTab = tabs[activeIndex]
+	local activeId = guide and guide.id or nil
+	if activeId then
+		local was = Own.stepFollows
+		Own.stepFollows = true
+		Own.fireMove("GUIDE_CHANGED", activeId, true)
+		Own.stepFollows = was
+	end
+	evaluate(nil, "reload")
+	if activeId and tabs[activeIndex] == activeTab and current == nil and not completedFired[activeId] then
+		Own.fireMove("STEP_CHANGED", nil, true)
+	end
+end
+
 -- The saved tabs came back before the quest log could be read: once it is,
 -- each gets its steps planned (Own.withFeeders) and is placed afresh from the
 -- log, as at login; its saved view follows its step, and checkShape carries
@@ -25483,27 +25516,7 @@ function Own.feedTabs()
 			end
 		end
 	end
-	if not changed then return end
-	loaded = nil
-	useActive()
-	tabsDirty = true
-	persist()
-	generation = generation + 1
-	Own.progVer = Own.progVer + 1
-	Own.keptVer = Own.keptVer + 1
-	Own.bagSnapGuide = nil
-	local activeTab = tabs[activeIndex]
-	local activeId = guide and guide.id or nil
-	if activeId then
-		local was = Own.stepFollows
-		Own.stepFollows = true
-		ns.Fire("GUIDE_CHANGED", activeId)
-		Own.stepFollows = was
-	end
-	evaluate()
-	if activeId and tabs[activeIndex] == activeTab and current == nil and not completedFired[activeId] then
-		ns.Fire("STEP_CHANGED", nil)
-	end
+	if changed then Own.planChanged() end
 end
 
 -- Plan guide `id`'s steps again (Own.withFeeders) and give its tab the new
@@ -25526,27 +25539,7 @@ function Own.replan(id)
 			changed = true
 		end
 	end
-	if not changed then return end
-	loaded = nil
-	useActive()
-	tabsDirty = true
-	persist()
-	generation = generation + 1
-	Own.progVer = Own.progVer + 1
-	Own.keptVer = Own.keptVer + 1
-	Own.bagSnapGuide = nil
-	local activeTab = tabs[activeIndex]
-	local activeId = guide and guide.id or nil
-	if activeId then
-		local was = Own.stepFollows
-		Own.stepFollows = true
-		ns.Fire("GUIDE_CHANGED", activeId)
-		Own.stepFollows = was
-	end
-	evaluate()
-	if activeId and tabs[activeIndex] == activeTab and current == nil and not completedFired[activeId] then
-		ns.Fire("STEP_CHANGED", nil)
-	end
+	if changed then Own.planChanged() end
 end
 
 -- Guide `id` takes `steps` in place and for the session (Polestar.API.
@@ -25568,7 +25561,7 @@ function Engine.ReplaceSteps(id, steps)
 	-- The player's place as it is now (a quest just handed in moves it), in its tab whether shown or not.
 	local i = tabIndexOf(id)
 	if i then
-		evaluate(tabs[i])
+		evaluate(tabs[i], "reload")
 		i = tabIndexOf(id)
 	end
 	local g, err = Guides.ReplaceSteps(id, steps)
@@ -25609,8 +25602,8 @@ function Engine.ReplaceSteps(id, steps)
 	useActive()
 	tabsDirty = true
 	persist()
-	if i == activeIndex then ns.Fire("GUIDE_CHANGED", id) end
-	evaluate()
+	if i == activeIndex then Own.fireMove("GUIDE_CHANGED", id, true) end
+	evaluate(nil, "reload")
 	return true
 end
 
@@ -25751,8 +25744,8 @@ ns.On("PACKS_CHANGED", function()
 		tabsDirty = true
 		useActive()
 		persist()
-		if replacedActive then ns.Fire("GUIDE_CHANGED", guide.id) end
-		evaluate()
+		if replacedActive then Own.fireMove("GUIDE_CHANGED", guide.id, true) end
+		evaluate(nil, "reload")
 	end
 	-- Tabs whose guide is gone close together and become absent at their
 	-- place before anything is saved, so their pins stay. The active tab, if
@@ -25779,8 +25772,8 @@ ns.On("PACKS_CHANGED", function()
 		end
 		useActive()
 		persist()
-		if activeGone then announceActive() end
-		evaluate()
+		if activeGone then announceActive(true) end
+		evaluate(nil, "reload")
 	end
 	local back = {}
 	for _, a in ipairs(absent) do
@@ -25807,8 +25800,8 @@ ns.On("PACKS_CHANGED", function()
 	end
 	useActive()
 	persist()
-	if not activeTab then announceActive() end
-	evaluate()
+	if not activeTab then announceActive(true) end
+	evaluate(nil, "reload")
 end)
 
 -- An experimental route chosen while its pack's load waited for a fight to

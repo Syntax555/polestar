@@ -99,7 +99,15 @@ fn a_flight_before_training_in_the_same_step_leads_to_its_landing_and_keeps_the_
 						wp and wp.map or false, v.goals[1].status, v.goals[2].status }}
 				end
 				local r = {{ lead = at() }}
-				stub.world.moveTo(1412, 47, 50); stub.advance(1)
+				local w = stub.world
+				w.onTaxi = true
+				stub.fire("PLAYER_CONTROL_LOST")
+				w.moveTo(1412, 47, 50)
+				w.setZone("Mulgore", "Thunder Bluff"); stub.advance(1)
+				r.flying = at()
+				w.setZone("Mulgore", "") -- the node alone still counts once on the ground
+				w.onTaxi = false
+				stub.fire("PLAYER_CONTROL_GAINED"); stub.advance(1)
 				r.landed = at()
 				stub.world.trainer(3033); stub.world.learnSpell(774); flush()
 				r.trained = at()
@@ -108,6 +116,7 @@ fn a_flight_before_training_in_the_same_step_leads_to_its_landing_and_keeps_the_
 			),
 		);
 		assert_eq!(out["lead"], json!([1, "fly", 1, 1412, "active", "active"]), "known={known}: {out}");
+		assert_eq!(out["flying"], out["lead"], "passing over Thunder Bluff must not send the player to the trainer: {out}");
 		assert_eq!(out["landed"], json!([1, "train", 2, 1456, "done", "active"]), "known={known}: {out}");
 		assert_eq!(out["trained"], json!([2, "fly", 1, 1440, "done", "done"]), "known={known}: {out}");
 	}
